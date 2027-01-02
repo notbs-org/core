@@ -104,6 +104,13 @@ def verify_catalog():
         call(f"{path}?{urlencode(params)}", expected=400)
     assert call(f"{path}?query=ZZ-UNMATCHED-CATALOG") == {"items": [], "next_after": None}
 
+    # The next number continues what most partners of a role have.
+    for role in ("customer", "supplier"):
+        assert call(f"{path}:next-code?role={role}") == {"code": f"{prefix}-240"}
+    assert call(f"{path}:next-code?role=customer", bearer=foreign, scope=neighbor) == {"code": f"{prefix}-120"}
+    call(f"{path}:next-code", expected=400)
+    call(f"{path}:next-code?role=customer", expected=403, bearer=token(subject="synthetic-reader"))
+
     row = primary[0]
     detail = f"{path}/{row['id']}"
     assert call(detail) == row

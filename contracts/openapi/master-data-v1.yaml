@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Not Another Business System — Master Data
-  version: 0.28.0
+  version: 0.29.0
   description: >
     Articles, their versions, classification, units, pack rules, suppliers and customers, and the
     company profile, scoped to the verified tenant and organization. Boolean, numeric-range and
@@ -2579,6 +2579,37 @@ paths:
                   items: { type: array, items: { $ref: '../schemas/partner-v1.json' } }
                   next_after: { type: [string, 'null'] }
         '400': { description: 'Invalid scope, filter, or cursor' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503': { $ref: '#/components/responses/Problem' }
+  /v1/partners:next-code:
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Organization'
+    get:
+      operationId: proposeNextPartnerCode
+      description: >
+        Requires `master-data.partner.read`. Proposes the next customer or supplier number: one after the
+        highest of the numbering most partners of this role have, with as many digits (`K-10006` gives
+        `K-10007`). Null when there is no partner of this role yet or most codes end in no number. Nothing
+        is reserved, so two callers may get the same proposal.
+      parameters:
+        - in: query
+          name: role
+          required: true
+          schema: { type: string, enum: [customer, supplier] }
+      responses:
+        '200':
+          description: The proposal.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [code]
+                properties:
+                  code: { type: [string, 'null'], pattern: '^[A-Z0-9-]{1,32}$' }
+        '400': { $ref: '#/components/responses/Problem' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '503': { $ref: '#/components/responses/Problem' }

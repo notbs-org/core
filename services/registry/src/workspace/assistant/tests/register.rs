@@ -73,11 +73,7 @@ fn owners() -> impl Fn(&super::support::Seen) -> Reply + Send + Sync + 'static {
                 200,
                 json!({"items": [{"name": "Nennleistung", "constraint": {"type": "text"}}]}),
             ),
-            ("GET", path) if path.starts_with("/v1/partners?role=customer") => (
-                200,
-                json!({"items": [{"code": "K-10001"}, {"code": "K-10009"}, {"code": "KL-30004"}],
-                       "next_after": null}),
-            ),
+            ("GET", "/v1/partners:next-code?role=customer") => (200, json!({"code": "K-10010"})),
             ("POST", "/v1/partners:search") => (
                 200,
                 json!({"matches": [{"id": SUPPLIER_ID, "code": "L-10001",

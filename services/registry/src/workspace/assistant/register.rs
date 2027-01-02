@@ -19,14 +19,11 @@ use super::{
 use crate::workspace::{intent, owner::Owner};
 use axum::http::StatusCode;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
 
 const MAX_NAME_CHARS: usize = 120;
 const MAX_CODE: usize = 32;
 /// Quotations of one customer looked through for the latest.
 const MAX_QUOTATION_PAGES: usize = 10;
-/// Partners looked through to continue their numbering.
-const MAX_PARTNER_PAGES: usize = 10;
 
 /// The text of a file the person gave the assistant, and where it came from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1434,56 +1431,15 @@ fn say_tags(run: &mut Run<'_>, tags: &[String]) {
 
 /// The next code in the company's numbering for this role (`K-10007` after `K-10006`), or one
 /// from the name when there is no numbering yet.
-async fn next_code(run: &mut Run<'_>, role: Role, name: &str) -> Result<String, StatusCode> {
-    // Per prefix: how many codes use it, the highest number and its width.
-    let mut numberings: BTreeMap<String, (usize, u64, usize)> = BTreeMap::new();
-    let mut after: Option<String> = None;
-    for _ in 0..MAX_PARTNER_PAGES {
-        let mut path = format!("/v1/partners?role={}&limit=50", role.as_str());
-        if let Some(after) = &after {
-            path.push_str("&after=");
-            path.push_str(&form_urlencoded::byte_serialize(after.as_bytes()).collect::<String>());
-        }
-        let Ok(Some(page)) = run
-            .owners
-            .get(Owner::MasterData, &path, run.scope, run.bearer)
-            .await
-        else {
-            break;
-        };
-        for code in page["items"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|row| text(&row["code"]))
-        {
-            let Some(at) = code.rfind(|c: char| !c.is_ascii_digit()) else {
-                continue;
-            };
-            let (prefix, digits) = code.split_at(at + 1);
-            let Ok(number) = digits.parse::<u64>() else {
-                continue;
-            };
-            let (used, highest, width) = numberings.entry(prefix.to_owned()).or_default();
-            *used += 1;
-            if number >= *highest {
-                (*highest, *width) = (number, digits.len());
-            }
-        }
-        match text(&page["next_after"]) {
-            Some(next) => after = Some(next.to_owned()),
-            None => break,
-        }
-    }
-    if let Some((prefix, (_, number, width))) = numberings
-        .into_iter()
-        .max_by_key(|(_, (used, highest, _))| (*used, *highest))
-        && let Some(next) = number.checked_add(1)
+async fn next_code(run: &Run<'_>, role: Role, name: &str) -> String {
+    let path = format!("/v1/partners:next-code?role={}", role.as_str());
+    let read = run
+        .owners
+        .get(Owner::MasterData, &path, run.scope, run.bearer);
+    if let Ok(Some(next)) = read.await
+        && let Some(code) = text(&next["code"])
     {
-        let code = format!("{prefix}{next:0width$}");
-        if code.len() <= MAX_CODE {
-            return Ok(code);
-        }
+        return code.to_owned();
     }
     let base: String = name
         .chars()
@@ -1491,11 +1447,11 @@ async fn next_code(run: &mut Run<'_>, role: Role, name: &str) -> Result<String, 
         .map(|c| c.to_ascii_uppercase())
         .take(10)
         .collect();
-    Ok(if base.is_empty() {
+    if base.is_empty() {
         format!("{}-1", role.as_str()[..1].to_ascii_uppercase())
     } else {
         base
-    })
+    }
 }
 
 pub(super) async fn prepare_partner(
@@ -1540,7 +1496,7 @@ pub(super) async fn prepare_partner(
         );
         return Ok(());
     }
-    let code = next_code(run, role, &name).await?;
+    let code = next_code(run, role, &name).await;
     let contact = contact
         .or_else(|| facts.mail.clone())
         .or_else(|| {

@@ -24,6 +24,7 @@ use uuid::Uuid;
 
 pub(crate) mod contacts;
 pub(crate) mod import;
+pub(crate) mod next_code;
 mod search;
 pub(crate) use search::search;
 

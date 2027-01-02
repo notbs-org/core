@@ -202,6 +202,13 @@ pub(crate) fn router(
             )),
         )
         .route(
+            "/v1/partners:next-code",
+            get(partners::next_code::propose).layer(middleware::from_fn_with_state(
+                (auth.clone(), "master-data.partner.read"),
+                authorize,
+            )),
+        )
+        .route(
             "/v1/partners:search",
             post(partners::search).layer(middleware::from_fn_with_state(
                 (auth.clone(), "master-data.partner.read"),

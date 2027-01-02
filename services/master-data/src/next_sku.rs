@@ -43,7 +43,7 @@ struct Series {
 }
 
 /// The number after `highest` (value and digits), with as many digits or one more.
-fn after(prefix: &str, highest: Option<(i64, usize)>) -> Option<String> {
+pub(crate) fn after(prefix: &str, highest: Option<(i64, usize)>) -> Option<String> {
     let (number, width) = match highest {
         Some((number, width)) => (number.checked_add(1)?, width),
         None => (1, FIRST_WIDTH.min(MAX_SKU.checked_sub(prefix.len())?)),
