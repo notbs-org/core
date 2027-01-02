@@ -218,6 +218,24 @@ async fn german_directory_reads_use_the_owner_schema_and_repair_a_malformed_call
 }
 
 #[tokio::test]
+async fn many_tools_of_one_service_leave_room_for_those_of_another() {
+    let named = |name: &str| spec(name, "order", vec![], vec![column("sku", "text")]);
+    let tools = |tools: Vec<Value>| vec![("/v1/assistant/tools", 200, json!({"tools": tools}))];
+    let many = (0..32).map(|n| named(&format!("sales_{n}"))).collect();
+    let sales = owner(tools(many)).await;
+    let purchasing = owner(tools(vec![named("open_po_lines")])).await;
+    let mut cfg = config(&purchasing);
+    cfg["sales"] = json!(sales.addr);
+    let gateway = Gateway::start_with_config(&BUYER, cfg, None).await;
+    let (_, body) = gateway.ask("Welche Eingangsrechnungen sind offen?").await;
+    let offered = |tool: &str| {
+        let known = body["capabilities"].as_array().unwrap();
+        known.iter().any(|own| own["tool"] == tool)
+    };
+    assert!(offered("sales_31") && offered("open_po_lines"), "{body}");
+}
+
+#[tokio::test]
 async fn open_quotations_use_sales_even_when_purchasing_has_an_empty_list() {
     let sales = serve(|request| {
         let spec = spec(

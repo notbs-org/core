@@ -27,6 +27,7 @@ const OWNERS: [Owner; 5] = [
     Owner::Sales,
     Owner::Procurement,
 ];
+/// Of one owner, so that a long list of one never pushes out the tools of another.
 const MAX_TOOLS: usize = 32;
 /// A conversation's last result is kept this long after it was produced.
 const REMEMBER: Duration = Duration::from_secs(30 * 60);
@@ -70,7 +71,7 @@ pub(in crate::workspace) async fn discover(
         let Ok(catalog) = serde_json::from_value::<Catalog>(data) else {
             continue;
         };
-        for spec in catalog.tools {
+        for spec in catalog.tools.into_iter().take(MAX_TOOLS) {
             // These names also drive exact reads and record selection. Only their owner
             // can supply the corresponding facts.
             if matches!(
@@ -103,7 +104,6 @@ pub(in crate::workspace) async fn discover(
             }
             if spec.valid()
                 && spec.name != attention::TOOL
-                && offered.len() < MAX_TOOLS
                 && !offered.iter().any(|known| known.spec.name == spec.name)
             {
                 offered.push(Offered {
