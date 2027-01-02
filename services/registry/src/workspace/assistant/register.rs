@@ -27,6 +27,7 @@ const MAX_CODE: usize = 32;
 const MAX_QUOTATION_PAGES: usize = 10;
 /// Partners looked through to continue their numbering.
 const MAX_PARTNER_PAGES: usize = 10;
+const MAX_ATTRIBUTE_PAGES: usize = 10;
 
 /// The text of a file the person gave the assistant, and where it came from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1355,20 +1356,20 @@ async fn attribute_values(run: &Run<'_>, file: &str) -> Vec<Value> {
     if lines.is_empty() {
         return Vec::new();
     }
-    let path = "/v1/classification/attributes?limit=50";
-    let Ok(Some(page)) = run
-        .owners
-        .get(Owner::MasterData, path, run.scope, run.bearer)
-        .await
-    else {
-        return Vec::new();
-    };
-    let names: Vec<&str> = page["items"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|item| text(&item["name"]))
-        .collect();
+    let mut names: Vec<String> = Vec::new();
+    let mut path = "/v1/classification/attributes?limit=50".to_owned();
+    for _ in 0..MAX_ATTRIBUTE_PAGES {
+        let read = run
+            .owners
+            .get(Owner::MasterData, &path, run.scope, run.bearer);
+        let Ok(Some(page)) = read.await else { break };
+        let items = page["items"].as_array().into_iter().flatten();
+        names.extend(items.filter_map(|item| text(&item["name"]).map(str::to_owned)));
+        let Some(after) = text(&page["next_after"]) else {
+            break;
+        };
+        path = format!("/v1/classification/attributes?limit=50&after={after}");
+    }
     let mut found = Vec::new();
     for (label, value) in &lines {
         if let Some(name) = names.iter().find(|name| name.eq_ignore_ascii_case(label))
