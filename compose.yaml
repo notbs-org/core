@@ -1,6 +1,6 @@
 services:
   mongo:
-    image: mongo:8.0.38@sha256:479e85ced54ffb8a40dade1dcde2da2a9ae858515b9415e9cc54bfb8f0575d01
+    image: mongo:9.0.9@sha256:798193aa1672bb8afd04afd2d1cca5db88e9f2f4a269215e984fbb9ecebcdee5
     entrypoint: ["/bin/sh", "/opt/nabs/start-mongo.sh"]
     environment:
       MONGO_INITDB_ROOT_USERNAME: dev_mongo_admin
@@ -16,7 +16,7 @@ services:
       timeout: 5s
       retries: 20
   mongo-init:
-    image: mongo:8.0.38@sha256:479e85ced54ffb8a40dade1dcde2da2a9ae858515b9415e9cc54bfb8f0575d01
+    image: mongo:9.0.9@sha256:798193aa1672bb8afd04afd2d1cca5db88e9f2f4a269215e984fbb9ecebcdee5
     entrypoint: ["/bin/sh", "/opt/nabs/init-replica-set.sh"]
     environment:
       MONGO_INITDB_ROOT_USERNAME: dev_mongo_admin
