@@ -1104,6 +1104,7 @@ async fn cable_is_received_reserved_and_used_in_metres() {
         .unwrap();
     assert_eq!(stock_unit::of(db, company, "CABLE").await.unwrap(), "M");
     let receipt = |unit: &str, quantity| order_receipt::Command {
+        not_accepted: Vec::new(),
         scope,
         purchase_order_id,
         receipt_id: Uuid::new_v4(),
@@ -1426,6 +1427,7 @@ async fn machines(shop: &Shop, pieces: i32, version: Option<ArticleVersion>) -> 
             }],
         };
         let receipt = order_receipt::Command {
+            not_accepted: Vec::new(),
             scope,
             purchase_order_id,
             receipt_id: Uuid::new_v4(),

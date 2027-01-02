@@ -65,6 +65,19 @@ fn entry(receipt: &Receipt, number: Option<&str>) -> Option<Entry> {
         })
         .collect::<Vec<_>>()
         .join(", ");
+    let not_accepted = receipt
+        .not_accepted
+        .iter()
+        .map(|line| {
+            let goods = &line.goods;
+            if is_pieces(&goods.unit) {
+                format!("{} x {}", goods.quantity, line.sku)
+            } else {
+                of_article(goods.quantity, &goods.unit, &line.sku)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
     let complete = receipt.completes_order.unwrap_or_else(|| {
         receipt
             .lines
@@ -72,27 +85,31 @@ fn entry(receipt: &Receipt, number: Option<&str>) -> Option<Entry> {
             .all(|line| line.received_total >= line.ordered)
     });
     let po = number.map_or_else(|| "a purchase order".to_owned(), str::to_owned);
-    let text = if complete {
-        format!("Goods received for {po}: {lines}")
+    let key = if receipt.lines.is_empty() {
+        "goods-receipt.not-accepted"
     } else {
-        format!("Goods received for {po}: {lines} (partly)")
+        "goods-receipt.received"
     };
-    let mut entry = Entry::new(
-        &record,
-        "received",
-        &at,
-        Source::User,
-        "goods-receipt.received",
-        text,
-    )
-    .by(
-        Some(&receipt.actor_id.to_string()),
-        receipt.actor_name.as_deref(),
-    )
-    .param("purchase_order", number.unwrap_or_default())
-    .param("lines", lines)
-    .param("complete", complete.to_string())
-    .refer(purchase_order(receipt.purchase_order_id, number));
+    let mut text = match (receipt.lines.is_empty(), complete) {
+        (true, _) => format!("Delivery for {po} not accepted: {not_accepted}"),
+        (false, true) => format!("Goods received for {po}: {lines}"),
+        (false, false) => format!("Goods received for {po}: {lines} (partly)"),
+    };
+    if !receipt.lines.is_empty() && !not_accepted.is_empty() {
+        text = format!("{text}; not accepted: {not_accepted}");
+    }
+    let mut entry = Entry::new(&record, "received", &at, Source::User, key, text)
+        .by(
+            Some(&receipt.actor_id.to_string()),
+            receipt.actor_name.as_deref(),
+        )
+        .param("purchase_order", number.unwrap_or_default())
+        .param("lines", lines)
+        .param("complete", complete.to_string())
+        .refer(purchase_order(receipt.purchase_order_id, number));
+    if !not_accepted.is_empty() {
+        entry = entry.param("not_accepted", not_accepted);
+    }
     let mut reserved: Vec<Uuid> = Vec::new();
     for allocation in &receipt.allocations {
         if !reserved.contains(&allocation.sales_order_id) {
@@ -323,6 +340,36 @@ mod tests {
         assert_eq!(text(&receipt), whole);
         receipt.completes_order = Some(false);
         assert_eq!(text(&receipt), format!("{whole} (partly)"));
+    }
+
+    #[test]
+    fn a_receipt_says_what_was_not_accepted() {
+        let mut receipt = receipt(false);
+        receipt.not_accepted = vec![super::super::NotAcceptedLine {
+            sku: "BRG-6204".into(),
+            goods: super::super::NotAccepted {
+                line_id: Uuid::from_u128(6),
+                quantity: 2,
+                unit: "EA".into(),
+                reason: super::super::Reason::Damaged,
+                note: None,
+            },
+        }];
+        let some = entry(&receipt, Some("PO-00000007")).unwrap();
+        assert_eq!(some.title.key, "goods-receipt.received");
+        assert_eq!(
+            some.title.text,
+            "Goods received for PO-00000007: 4 x BRG-6204 (partly); not accepted: 2 x BRG-6204"
+        );
+        receipt.lines.clear();
+        receipt.completes_order = Some(false);
+        let none = entry(&receipt, Some("PO-00000007")).unwrap();
+        assert_eq!(none.title.key, "goods-receipt.not-accepted");
+        assert_eq!(none.title.params["not_accepted"], "2 x BRG-6204");
+        assert_eq!(
+            none.title.text,
+            "Delivery for PO-00000007 not accepted: 2 x BRG-6204"
+        );
     }
 
     #[test]

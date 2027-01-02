@@ -160,6 +160,18 @@ def main():
     assert inventory(receipts, {"command_id": str(uuid4()), "lines": [
         {"line_id": str(uuid4()), "quantity": each(1)}]})[0] == 422
 
+    # Delivered and not accepted: recorded with its reason, and nothing else changes.
+    refused = {"command_id": str(uuid4()), "lines": [], "not_accepted": [
+        {"line_id": po_line["line_id"], "quantity": each(5), "reason": "damaged", "note": "Synthetic dent"}]}
+    assert inventory(receipts, {**refused, "not_accepted": []})[0] == 400
+    assert inventory(receipts, {**refused, "not_accepted": refused["not_accepted"] * 2})[0] == 400
+    status, _, nothing = inventory(receipts, refused)
+    assert status == 201 and (nothing["lines"], nothing["allocations"]) == ([], []), nothing
+    assert nothing["not_accepted"] == [{"sku": SKU, **refused["not_accepted"][0]}], nothing
+    assert inventory(receipts, refused)[::2] == (200, nothing)
+    expected = expected_in_inventory(draft["purchase_order_id"])
+    assert expected["lines"][0]["open"] == each(5) and expected["receipts"] == [nothing], expected
+
     # Partial receipt: the order due first is served first, the rest goes to the next one.
     status, _, first = inventory(receipts, receive)
     assert status == 201, (status, first)
@@ -207,10 +219,12 @@ def main():
     assert [(row["sales_order_id"], row["quantity"]) for row in second["allocations"]] == [(later["id"], each(2))]
     assert short(later["id"]) == 2
     done = expected_in_inventory(draft["purchase_order_id"], "received")
-    assert done and [row["receipt_id"] for row in done["receipts"]] == [first["receipt_id"], second["receipt_id"]]
+    assert done and [row["receipt_id"] for row in done["receipts"]] == [
+        nothing["receipt_id"], first["receipt_id"], second["receipt_id"]]
     status, _, history = inventory(f"/v1/inventory/timeline/order-purchase-order/{draft['purchase_order_id']}")
     assert status == 200 and [entry["title"]["params"]["complete"] for entry in history["entries"]] == [
-        "true", "false"], history
+        "true", "false", "false"], history
+    assert history["entries"][-1]["title"]["key"] == "goods-receipt.not-accepted", history
     assert inventory(receipts, {"command_id": str(uuid4()), "lines": [
         {"line_id": po_line["line_id"], "quantity": each(1)}]})[0] == 422
     received = eventually(lambda: procurement_state(path, "received"), "full receipt in Procurement")
