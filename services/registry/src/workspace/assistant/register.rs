@@ -959,13 +959,16 @@ pub(super) async fn prepare_stated(
     name: String,
     facts: ArticleFacts,
 ) -> Result<(), StatusCode> {
-    let Some(sku) = sku_of(&sku) else {
+    let stated = sku;
+    let Some(sku) = sku_of(&stated) else {
         run.say(
             "An article number has 1 to 32 letters, digits and hyphens.".to_owned(),
             "Eine Artikelnummer hat 1 bis 32 Buchstaben, Ziffern und Bindestriche.".to_owned(),
         );
         return Ok(());
     };
+    let other = article_list::other_spelling(&stated, &sku);
+    article_list::say_respelled(run, other.as_slice());
     let (outcome, existing) = run.read(Tool::ArticleBySku, json!({"sku": sku})).await?;
     if outcome == Outcome::Found {
         let current = text(&existing["name"]).unwrap_or_default().to_owned();

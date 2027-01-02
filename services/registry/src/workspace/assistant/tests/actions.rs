@@ -1838,6 +1838,28 @@ async fn without_a_model_free_phrasing_is_answered_with_the_fixed_sentences() {
 }
 
 #[tokio::test]
+async fn a_number_written_differently_is_said() {
+    let list = json!({"articles": [
+        {"sku": "neu-xy.42", "name": "Sensor"}, {"sku": "neu-2", "name": "Halter"}]});
+    for (tool, asked) in [
+        ("propose_articles", &list),
+        ("propose_article", &list["articles"][0]),
+    ] {
+        let body = prepared(tool, asked).await;
+        let summary = body["proposal"]["summary"].as_str().unwrap();
+        assert!(
+            summary.contains("geschrieben: neu-xy.42 → NEU-XY-42."),
+            "{body}"
+        );
+    }
+    // The other spelling is the article that exists, not a second one.
+    let again = json!({"articles": [{"sku": "NM.1000", "name": "Sensor"}]});
+    let body = prepared("propose_articles", &again).await;
+    assert!(body["proposal"].is_null(), "{body}");
+    assert!(body.to_string().contains("NM.1000 → NM-1000"), "{body}");
+}
+
+#[tokio::test]
 async fn class_attributes_and_tags_come_with_the_article() {
     let power = json!([{"name": "Nennleistung", "value": "2 kW"}]);
     let list = json!({"articles": [

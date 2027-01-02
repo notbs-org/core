@@ -105,6 +105,23 @@ impl Stays {
     }
 }
 
+/// "XY.42 → XY-42" when the number is not written as stated. Small letters are no other spelling.
+pub(super) fn other_spelling(stated: &str, sku: &str) -> Option<String> {
+    let stated = stated.trim();
+    (!stated.eq_ignore_ascii_case(sku)).then(|| format!("{stated} → {sku}"))
+}
+
+pub(super) fn say_respelled(run: &mut Run<'_>, respelled: &[String]) {
+    if respelled.is_empty() {
+        return;
+    }
+    let list = respelled.join(", ");
+    run.say(
+        format!("An article number has only letters, digits and hyphens, so it is written differently: {list}."),
+        format!("Eine Artikelnummer hat nur Buchstaben, Ziffern und Bindestriche, deshalb anders geschrieben: {list}."),
+    );
+}
+
 /// `source` is the file the Articles were read from. What it says about a supplier nobody knows is
 /// left out; whoever states a supplier is told.
 pub(super) async fn prepare(
@@ -117,6 +134,7 @@ pub(super) async fn prepare(
     let mut nameless = Vec::new();
     let mut fresh = Vec::new();
     let mut described = Vec::new();
+    let mut respelled = Vec::new();
     // The commercial data of the ones that exist.
     let mut stored: BTreeMap<String, Value> = BTreeMap::new();
     for article in articles {
@@ -124,6 +142,9 @@ pub(super) async fn prepare(
             wrong.push(article.sku);
             continue;
         };
+        if let Some(both) = other_spelling(&article.sku, &sku) {
+            respelled.push(both);
+        }
         match existing(run, &sku).await? {
             // A paper is read for new Articles; what it says about others is not a change.
             Some(found)
@@ -172,6 +193,7 @@ pub(super) async fn prepare(
         );
         return Ok(());
     }
+    say_respelled(run, &respelled);
     if !known.is_empty() {
         let list = known.join(", ");
         run.say(
