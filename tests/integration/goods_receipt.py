@@ -223,7 +223,8 @@ def main():
         nothing["receipt_id"], first["receipt_id"], second["receipt_id"]]
     status, _, history = inventory(f"/v1/inventory/timeline/order-purchase-order/{draft['purchase_order_id']}")
     assert status == 200 and [entry["title"]["params"]["complete"] for entry in history["entries"]] == [
-        "true", "false"], history
+        "true", "false", "false"], history
+    assert history["entries"][-1]["title"]["key"] == "goods-receipt.not-accepted", history
     assert inventory(receipts, {"command_id": str(uuid4()), "lines": [
         {"line_id": po_line["line_id"], "quantity": each(1)}]})[0] == 422
     received = eventually(lambda: procurement_state(path, "received"), "full receipt in Procurement")
