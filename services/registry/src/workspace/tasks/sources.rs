@@ -910,13 +910,17 @@ pub(super) fn reorder(proposal: &Value, now: &Now) -> Option<Found> {
     })
 }
 
-/// Open assembly orders: pieces to build and report done.
+/// Open assembly orders: pieces to build and report done. What still waits for all of its
+/// parts is nobody's step yet.
 pub(super) fn assemblies(items: &[Value], now: &Now) -> Vec<Open> {
     items
         .iter()
         .filter(|order| order.get("state").and_then(Value::as_str) == Some("open"))
+        .filter(|order| order.get("buildable").and_then(Value::as_u64) != Some(0))
         .filter_map(|order| {
             let order_id = id(order, "/id")?;
+            let due = date(text(order, "/delivery_date"));
+            let late = due.as_ref().is_some_and(|due| *due < now.today);
             let number = text(order, "/assembly_order_number");
             let mut refs = Vec::new();
             if let Some(sales) = id(order, "/sales_order_id") {
@@ -941,8 +945,12 @@ pub(super) fn assemblies(items: &[Value], now: &Now) -> Vec<Open> {
                     ],
                     detail: None,
                     refs,
-                    due: None,
-                    severity: Severity::Info,
+                    severity: if late {
+                        Severity::Warning
+                    } else {
+                        Severity::Info
+                    },
+                    due,
                     since: text(order, "/created_at"),
                 }
                 .open(now),
@@ -1544,11 +1552,11 @@ pub(super) async fn read_source(
             reorder(&proposal, now).ok_or(Failed::Unavailable)
         }
         "assembly-orders" => {
-            // Manufacturing pages by 50 with a numeric cursor; one page is the open work.
+            // By delivery date Manufacturing lists all open orders at once.
             let page = read(
                 o,
                 source.owner,
-                "/v1/manufacturing/assembly-orders?state=open",
+                "/v1/manufacturing/assembly-orders?state=open&sort=delivery_date",
                 s,
                 b,
             )
@@ -1557,7 +1565,7 @@ pub(super) async fn read_source(
                 .get("items")
                 .and_then(Value::as_array)
                 .ok_or(Failed::Unavailable)?;
-            let complete = page.get("next_after").is_none_or(Value::is_null);
+            let complete = page.get("truncated").and_then(Value::as_bool) == Some(false);
             Ok(Found {
                 open: assemblies(items, now),
                 complete,

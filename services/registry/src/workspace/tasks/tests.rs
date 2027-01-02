@@ -632,3 +632,40 @@ fn maintenance_that_comes_up_is_a_step_and_presses_once_it_is_due() {
     );
     assert_eq!(item.record.kind, "delivered-unit");
 }
+
+#[test]
+fn an_assembly_order_is_a_step_once_a_piece_can_be_built() {
+    let order = |n: u128, buildable: u32, date: &str| {
+        json!({"id": Uuid::from_u128(n), "assembly_order_number": format!("AO-0000000{n}"),
+            "state": "open", "article_name": "Gripper", "sales_order_id": Uuid::from_u128(9),
+            "sales_order_number": "SO-00000009", "buildable": buildable, "delivery_date": date,
+            "created_at": "2026-03-01T08:00:00Z"})
+    };
+    let mut undated = order(4, 1, "");
+    undated.as_object_mut().unwrap().remove("delivery_date");
+    let open = sources::assemblies(
+        &[
+            order(1, 2, "2026-03-09"),
+            order(2, 1, "2026-03-20"),
+            order(3, 0, "2026-03-09"), // Waits for its parts.
+            undated,
+        ],
+        &now(),
+    );
+    let shown: Vec<_> = open
+        .iter()
+        .map(|open| {
+            let item = &open.item;
+            let number = item.record.number.as_deref().unwrap_or_default();
+            (number, item.due.as_deref(), item.severity)
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("AO-00000001", Some("2026-03-09"), Severity::Warning),
+            ("AO-00000002", Some("2026-03-20"), Severity::Info),
+            ("AO-00000004", None, Severity::Info),
+        ]
+    );
+}
