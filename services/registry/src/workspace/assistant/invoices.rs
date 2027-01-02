@@ -173,7 +173,7 @@ fn open_item(item: &Value, kind: &str) -> Option<Map<String, Value>> {
         (
             "who_owes".into(),
             if kind == "supplier_invoice" {
-                "we owe it: the supplier billed us, we approved it and have not paid yet"
+                "we owe the supplier this money and still have to pay it; nothing to send"
             } else {
                 "the customer owes it to us and has not paid yet"
             }
