@@ -1,0 +1,13 @@
+{
+  "field": "electrical",
+  "de": "Klemmenzubehör",
+  "en": "Terminal block accessory",
+  "attributes": [
+    "terminal-accessory",
+    "compatible-series",
+    "mounting-rail",
+    "width",
+    "height",
+    "depth"
+  ]
+}

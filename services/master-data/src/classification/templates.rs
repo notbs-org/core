@@ -14,7 +14,7 @@ use std::{collections::BTreeMap, sync::LazyLock};
 const FIELDS: &str = include_str!("../../templates/fields.json");
 const ATTRIBUTES: &str = include_str!("../../templates/attributes.json");
 /// A new file gets its line here.
-const FILES: [(&str, &str); 37] = [
+const FILES: [(&str, &str); 38] = [
     (
         "actuator-drive",
         include_str!("../../templates/actuator-drive.json"),
@@ -118,6 +118,10 @@ const FILES: [(&str, &str); 37] = [
     (
         "switching-sensor",
         include_str!("../../templates/switching-sensor.json"),
+    ),
+    (
+        "terminal-accessory",
+        include_str!("../../templates/terminal-accessory.json"),
     ),
     (
         "terminal-block",
