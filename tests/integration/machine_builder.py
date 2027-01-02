@@ -977,6 +977,11 @@ def main():
 
     # 7. Final states: order shipped, purchase orders received, nothing left to ship or buy.
     shipped = eventually(lambda: sales_order(order["id"], "shipped", 2), "complete shipment in Sales")
+    # The assistant lists both deliveries with the goods on them.
+    table = sales("/v1/assistant/tools/deliveries", {"customer": order["customer"]["code"]})[2]
+    notes = {row["delivery_note"]: row["items"] for row in table["rows"] if row["order_id"] == order["id"]}
+    assert set(notes) == {own["delivery_note_number"] for own in shipped["fulfillment"]["shipments"]}, table
+    assert all(notes.values()), table
     assert all(line["open"] == each(0) for line in shipped["fulfillment"]["lines"]), shipped
     assert shipped["fulfillment"]["services"] == [
         {"line_id": service_line, "ordered": hours("2.5"), "status": "open"}], shipped

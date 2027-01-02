@@ -415,7 +415,7 @@ impl SavedInvoice {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::super::Confirmation;
+    use super::super::{Confirmation, Delivery};
     use super::*;
     use crate::domain::{CreateDraft, Draft, Product, shipment_fixture};
     use nabs_identity::Scope;
@@ -469,6 +469,24 @@ pub(crate) mod tests {
         let mut value = serde_json::to_value(&order).unwrap();
         value["draft"]["delivery_date"] = json!(delivery_date);
         serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn a_delivery_counts_on_the_days_asked_for() {
+        let mut order = confirmed("2026-12-20");
+        let line = order.draft.offer().lines()[0].id;
+        for (id, note) in [(9, "DN-00000004"), (10, "DN-00000005")] {
+            (order.shipments).push(shipment_fixture(id, note, &[(line, "1", "2")]));
+        }
+        order.shipments[0].shipped_at = "2026-12-10T23:59:00Z".into();
+        order.shipments[1].shipped_at = "2026-12-11T08:00:00Z".into();
+        let found = Delivery::of(&order, "2026-12-09", "2026-12-10");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].delivery_note, "DN-00000004");
+        assert_eq!(found[0].shipped_on, "2026-12-10");
+        assert_eq!(found[0].items, "1 EA NM-1000 Module");
+        assert_eq!(found[0].order_number.as_deref(), Some("SO-00000012"));
+        assert_eq!(Delivery::of(&order, "2026-12-10", "2026-12-11").len(), 2);
     }
 
     #[test]

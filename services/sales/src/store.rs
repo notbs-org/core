@@ -630,6 +630,50 @@ impl OverdueOrder {
     }
 }
 
+/// Goods that left for a customer with one delivery note.
+pub(crate) struct Delivery {
+    pub order_id: Uuid,
+    pub order_number: Option<String>,
+    pub customer: String,
+    pub delivery_note: String,
+    /// `YYYY-MM-DD`.
+    pub shipped_on: String,
+    /// "2 EA NM-1000 Module, …".
+    pub items: String,
+}
+
+impl Delivery {
+    /// The deliveries of one order in `from..=until` (`YYYY-MM-DD`).
+    fn of(saved: &SavedOrder, from: &str, until: &str) -> Vec<Self> {
+        let order = saved.current();
+        let lines = order.offer().lines();
+        let item = |line: &crate::domain::ShippedLine| {
+            let name = lines.iter().find(|own| own.id == line.line_id);
+            let name = name.map_or("", |own| own.name());
+            let (value, unit) = (&line.quantity.value, &line.quantity.unit);
+            format!("{value} {unit} {} {name}", line.sku)
+        };
+        (saved.shipments.iter())
+            .filter_map(|shipment| {
+                let shipped_on = shipment.shipped_at.get(..10)?;
+                (from..=until).contains(&shipped_on).then(|| Self {
+                    order_id: order.id,
+                    order_number: saved.document_number(),
+                    customer: order.offer().customer().name().to_owned(),
+                    delivery_note: shipment.delivery_note_number.clone(),
+                    shipped_on: shipped_on.to_owned(),
+                    items: shipment
+                        .lines
+                        .iter()
+                        .map(item)
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                })
+            })
+            .collect()
+    }
+}
+
 /// What marking a service line done did.
 pub(crate) enum MarkedDone {
     /// The order with the line done, now or before.
@@ -1111,6 +1155,44 @@ impl Store {
                 items.push(overdue);
             }
         }
+        Ok((items, total))
+    }
+
+    /// What left for customers in `from..=until` (`YYYY-MM-DD`), newest first, of one customer
+    /// if `customer` names one: at most 50, and how many there are.
+    pub(crate) async fn deliveries(
+        &self,
+        scope: Scope,
+        (from, until): (&str, &str),
+        customer: Option<&str>,
+    ) -> Result<(Vec<Delivery>, u64), Error> {
+        let mut filter = scoped(scope);
+        // RFC 3339 times compare as text; "~" sorts after every time on the last day.
+        filter.insert(
+            "shipments",
+            doc! {"$elemMatch": {"shipped_at": {"$gte": from, "$lt": format!("{until}~")}}},
+        );
+        let mut cursor = self
+            .orders
+            .find(filter)
+            .limit(5000)
+            .max_time(Duration::from_secs(4))
+            .await?;
+        let wanted = customer.unwrap_or_default().to_lowercase();
+        let mut items = Vec::new();
+        while cursor.advance().await? {
+            let saved: SavedOrder = cursor.deserialize_current()?;
+            let buyer = saved.draft.offer().customer();
+            let known = format!("{} {}", buyer.name(), buyer.code()).to_lowercase();
+            if wanted.split_whitespace().all(|word| known.contains(word)) {
+                items.extend(Delivery::of(&saved, from, until));
+            }
+        }
+        let total = items.len() as u64;
+        items.sort_by(|a, b| {
+            (&b.shipped_on, &b.delivery_note).cmp(&(&a.shipped_on, &a.delivery_note))
+        });
+        items.truncate(50);
         Ok((items, total))
     }
 

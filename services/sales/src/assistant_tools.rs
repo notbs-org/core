@@ -30,6 +30,7 @@ use uuid::Uuid;
 /// Confirmed orders one answer considers at most.
 const MAX_ORDERS: i64 = 5000;
 const PAYMENTS: &str = "invoice_payments";
+const DELIVERIES: &str = "deliveries";
 const ORDER_COSTS: &str = "order_costs";
 const ORDER_HISTORY: &str = "order_history";
 const BY_REVENUE: &str = "top_customers_by_revenue";
@@ -215,6 +216,43 @@ fn overdue_orders() -> Spec {
             Column::new("delivery_date", "Delivery date", ColumnType::Date),
             Column::new("days_overdue", "Days overdue", ColumnType::Number),
             Column::new("shipping", "Shipping status", ColumnType::Text),
+            Column::new("order_id", "Order ID", ColumnType::Id),
+        ],
+    }
+}
+
+fn deliveries() -> Spec {
+    Spec {
+        name: DELIVERIES.into(),
+        description:
+            "What was delivered to customers (ausgeliefert, verschickt, Lieferscheine) in \
+                      a period, one row per delivery note with the goods on it. Newest first, up \
+                      to 50. Without a date: the last twelve months. It says that goods left, not that they \
+                      arrived. What still has to go out: list_records with orders."
+                .into(),
+        permission: READ.into(),
+        kind: "order".into(),
+        parameters: vec![
+            Param::new("from", ParamType::Text, "On or after this day, YYYY-MM-DD").maximum(10),
+            Param::new(
+                "until",
+                ParamType::Text,
+                "On or before this day, YYYY-MM-DD (default today)",
+            )
+            .maximum(10),
+            Param::new(
+                "customer",
+                ParamType::Text,
+                "Only to this customer: name or customer code",
+            )
+            .maximum(200),
+        ],
+        columns: vec![
+            Column::new("shipped_on", "Delivered on", ColumnType::Date),
+            Column::new("delivery_note", "Delivery note", ColumnType::Text),
+            Column::new("customer", "Customer", ColumnType::Text),
+            Column::new("items", "Goods", ColumnType::Text),
+            Column::new("order_number", "Order", ColumnType::Text),
             Column::new("order_id", "Order ID", ColumnType::Id),
         ],
     }
@@ -899,7 +937,7 @@ async fn sales_table(
     app: &Sales,
     (scope, invoices): (nabs_identity::Scope, bool),
     spec: &Spec,
-    arguments: Map<String, Value>,
+    mut arguments: Map<String, Value>,
 ) -> Result<Table, StatusCode> {
     let today = app
         .orders
@@ -1028,6 +1066,34 @@ async fn sales_table(
             })
             .collect();
         (rows, count)
+    } else if spec.name == DELIVERIES {
+        let mut asked = arguments.clone();
+        asked.insert("period".into(), "last_12_months".into());
+        let (from, until) = period(&asked, today).ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
+        let days = (from.to_string(), until.to_string());
+        let customer = arguments.get("customer").and_then(Value::as_str);
+        let (items, count) = app
+            .orders
+            .deliveries(scope, (&days.0, &days.1), customer)
+            .await
+            .map_err(crate::storage)?;
+        // The answer says which dates it covers.
+        arguments.insert("from".into(), days.0.into());
+        arguments.insert("until".into(), days.1.into());
+        let rows = items
+            .into_iter()
+            .map(|item| {
+                cells([
+                    ("shipped_on", Some(item.shipped_on.into())),
+                    ("delivery_note", Some(item.delivery_note.into())),
+                    ("customer", Some(item.customer.into())),
+                    ("items", Some(item.items.into())),
+                    ("order_number", item.order_number.map(Into::into)),
+                    ("order_id", Some(item.order_id.to_string().into())),
+                ])
+            })
+            .collect();
+        (rows, count)
     } else if spec.name == "monthly_revenue" {
         let first = today
             .replace_day(1)
@@ -1113,6 +1179,7 @@ fn specs() -> impl Iterator<Item = Spec> {
         open_quotations(),
         overdue_orders(),
         orders_to_bill(),
+        deliveries(),
     ]
     .into_iter()
     .chain(invoice_tools())
